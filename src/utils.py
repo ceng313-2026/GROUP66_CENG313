@@ -1,7 +1,10 @@
-"""Text measurements used in exploratory analysis."""
+"""Text measurements, evaluation metrics and submission helpers."""
 
+from pathlib import Path
 import re
+import pandas as pd
 from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
+from sklearn.metrics import accuracy_score, confusion_matrix, precision_recall_fscore_support
 
 
 def count_sentences(text):
@@ -56,3 +59,37 @@ def prepare_words(text):
             filtered_words.append(word)
 
     return filtered_words
+
+
+def compute_classification_metrics(y_true, y_pred):
+    """Compute pairwise accuracy, confusion matrix and macro precision/recall/F1."""
+    acc = accuracy_score(y_true, y_pred)
+    precision, recall, f1, _ = precision_recall_fscore_support(
+        y_true, y_pred, labels=[1, 2], average="macro", zero_division=0
+    )
+    cm = confusion_matrix(y_true, y_pred, labels=[1, 2])
+    return {
+        "accuracy": acc,
+        "macro_precision": precision,
+        "macro_recall": recall,
+        "macro_f1": f1,
+        "confusion_matrix": cm,
+    }
+
+
+def save_submission(test_pairs, predictions, output_path):
+    """Validate and save Kaggle submission CSV."""
+    submission = pd.DataFrame({
+        "id": test_pairs["article_id"].astype(int),
+        "real_text_id": pd.Series(predictions, index=test_pairs.index).astype(int),
+    }).sort_values("id").reset_index(drop=True)
+
+    assert len(submission) == len(test_pairs), "Row count mismatch."
+    assert submission["id"].is_unique, "Duplicate article IDs found."
+    assert submission["real_text_id"].isin([1, 2]).all(), "Predictions must be 1 or 2."
+    assert not submission.isna().any().any(), "Missing values found in submission."
+
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    submission.to_csv(output_path, index=False)
+    return submission
