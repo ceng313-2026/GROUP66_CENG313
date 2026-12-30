@@ -96,7 +96,9 @@ def cross_validate_baselines(pairs, n_splits=5, random_state=42):
 
 def probs_to_file_id(probs_file1, tie_position=2):
     """Convert P(file_1 is real) into file IDs (1 or 2) with deterministic tie handling."""
-    preds = np.where(probs_file1 > 0.5, 1, np.where(probs_file1 < 0.5, 2, tie_position))
+    probs = np.asarray(probs_file1, dtype=float)
+    assert np.all(np.isfinite(probs)), "Non-finite probabilities passed to probs_to_file_id."
+    preds = np.where(probs > 0.5, 1, np.where(probs < 0.5, 2, tie_position))
     return preds.astype(int)
 
 
@@ -148,7 +150,7 @@ def fit_predict_linear_lr(X_train, y_train, X_val, C=1.0):
 
 
 def fit_predict_linear_svm(X_train, y_train, X_val, C=0.5):
-    """Symmetric zero-intercept Linear SVM with sigmoid-mapped margins."""
+    """Symmetric zero-intercept Linear SVM with uncalibrated sigmoid-mapped margins."""
     model = LinearSVC(
         C=C, fit_intercept=False, max_iter=5000, random_state=42
     )
@@ -196,9 +198,14 @@ def fit_predict_hybrid_ensemble(Xc_train, Xn_train, y_train, Xc_val, Xn_val, val
     """Combine Char TF-IDF LR, Word TF-IDF LR, and Stylistic LR symmetrically.
 
     Each component's raw margin is divided by its training-fold RMS before linear
-    combination, preserving zero-centering and exact swap symmetry while keeping
-    all three complementary views on a comparable scale.
+    combination, preserving zero-centering and exact probability swap symmetry.
+    The sigmoid-mapped output is an uncalibrated pairwise preference score.
     """
+    if min(w_char, w_word, w_style) < 0 or (w_char + w_word + w_style) <= 0:
+        raise ValueError("Ensemble weights must be non-negative with a positive sum.")
+    if w_word > 0 and (word_tr_margins is None or word_val_margins is None):
+        raise ValueError("word_tr_margins and word_val_margins are required when w_word > 0.")
+
     char_model = LogisticRegression(
         C=C_char, fit_intercept=False, max_iter=2000, random_state=42
     ).fit(Xc_train, y_train)
@@ -212,7 +219,7 @@ def fit_predict_hybrid_ensemble(Xc_train, Xn_train, y_train, Xc_val, Xn_val, val
     z_char = char_model.decision_function(Xc_val) / rms_char
     z_style = style_model.decision_function(Xn_val) / rms_style
 
-    if w_word > 0 and word_tr_margins is not None and word_val_margins is not None:
+    if w_word > 0:
         rms_word = float(np.sqrt(np.mean(np.asarray(word_tr_margins) ** 2))) + 1e-8
         z_word = np.asarray(word_val_margins) / rms_word
     else:
@@ -221,4 +228,5 @@ def fit_predict_hybrid_ensemble(Xc_train, Xn_train, y_train, Xc_val, Xn_val, val
 
     probs = expit(w_char * z_char + w_word * z_word + w_style * z_style)
     probs = apply_empty_safeguard(val_pairs, probs)
+    assert np.all(np.isfinite(probs)), "Non-finite ensemble probabilities detected."
     return probs, (char_model, style_model, rms_char, rms_word, rms_style)

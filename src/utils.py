@@ -61,6 +61,14 @@ def prepare_words(text):
     return filtered_words
 
 
+def english_stopword_ratio(text):
+    """Return the fraction of lowercase alphabetic tokens in scikit-learn's English stopword list."""
+    alpha_words = re.findall(r"[a-z]+", text.lower())
+    if not alpha_words:
+        return 0.0
+    return sum(w in ENGLISH_STOP_WORDS for w in alpha_words) / len(alpha_words)
+
+
 def compute_classification_metrics(y_true, y_pred):
     """Compute pairwise accuracy, confusion matrix and macro precision/recall/F1."""
     acc = accuracy_score(y_true, y_pred)
@@ -79,9 +87,13 @@ def compute_classification_metrics(y_true, y_pred):
 
 def save_submission(test_pairs, predictions, output_path):
     """Validate and save Kaggle submission CSV."""
+    pred_series = pd.Series(predictions, index=test_pairs.index)
+    assert not pred_series.isna().any(), "Missing values found in predictions."
+    assert pred_series.isin([1, 2]).all(), "Predictions must be exact values 1 or 2."
+
     submission = pd.DataFrame({
         "id": test_pairs["article_id"].astype(int),
-        "real_text_id": pd.Series(predictions, index=test_pairs.index).astype(int),
+        "real_text_id": pred_series.astype(int),
     }).sort_values("id").reset_index(drop=True)
 
     assert len(submission) == len(test_pairs), "Row count mismatch."

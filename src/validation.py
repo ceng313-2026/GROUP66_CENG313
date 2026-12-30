@@ -59,6 +59,7 @@ def precompute_fold_cache(pairs, groups, X_num, seeds=range(42, 52)):
 
     tr_stress = np.where(pairs["article_id"].values < 60)[0]
     va_stress = np.where(pairs["article_id"].values >= 60)[0]
+    assert len(set(groups[tr_stress]) & set(groups[va_stress])) == 0, "Stress split group leakage detected!"
     split_specs.append(("STRESS_60_94", [(tr_stress, va_stress)]))
 
     cache = {}
@@ -104,9 +105,10 @@ def evaluate_candidate(name, fold_predict_fn, cache, pairs, regimes, seeds=range
     y_true = pairs["real_text_id"].values
 
     # 1. Exact Assignment 1 StratifiedKFold (seed 42)
-    oof_skf = np.zeros(len(pairs))
+    oof_skf = np.full(len(pairs), np.nan, dtype=float)
     for fd in cache["A1_SKF42"]:
         oof_skf[fd["va_idx"]] = fold_predict_fn(fd, pairs.iloc[fd["tr_idx"]], pairs.iloc[fd["va_idx"]])
+    assert np.all(np.isfinite(oof_skf)), "Missing or non-finite OOF predictions in A1_SKF42."
     skf_acc = accuracy_score(y_true, probs_to_file_id(oof_skf))
 
     # 2. 10-seed StratifiedGroupKFold
@@ -115,9 +117,10 @@ def evaluate_candidate(name, fold_predict_fn, cache, pairs, regimes, seeds=range
     oof_grouped_all = []
 
     for seed in seeds:
-        oof = np.zeros(len(pairs))
+        oof = np.full(len(pairs), np.nan, dtype=float)
         for fd in cache[f"SGKF_{seed}"]:
             oof[fd["va_idx"]] = fold_predict_fn(fd, pairs.iloc[fd["tr_idx"]], pairs.iloc[fd["va_idx"]])
+        assert np.all(np.isfinite(oof)), f"Missing or non-finite OOF predictions in SGKF_{seed}."
         preds = probs_to_file_id(oof)
         seed_accs.append(accuracy_score(y_true, preds))
         oof_grouped_all.append(oof)
@@ -130,21 +133,27 @@ def evaluate_candidate(name, fold_predict_fn, cache, pairs, regimes, seeds=range
     # 3. Unseen-batch stress test (train 0..59, test 60..94)
     fd_s = cache["STRESS_60_94"][0]
     p_stress = fold_predict_fn(fd_s, pairs.iloc[fd_s["tr_idx"]], pairs.iloc[fd_s["va_idx"]])
+    assert np.all(np.isfinite(p_stress)), "Non-finite predictions in STRESS_60_94."
     preds_stress = probs_to_file_id(p_stress)
     va_s = fd_s["va_idx"]
     stress_acc = accuracy_score(y_true[va_s], preds_stress)
     hard_mask_s = (regimes.values[va_s] == "clean_high_sim")
     stress_hard_acc = accuracy_score(y_true[va_s][hard_mask_s], preds_stress[hard_mask_s])
 
+    n_corr = int((regimes.values == "structural_corruption").sum())
+    n_low = int((regimes.values == "clean_low_sim").sum())
+    n_hard = int((regimes.values == "clean_high_sim").sum())
+    n_stress_hard = int(hard_mask_s.sum())
+
     summary = {
         "Model": name,
         "A1 5-Fold SKF (%)": skf_acc * 100.0,
         "Grouped 10-Seed Mean (%)": float(np.mean(seed_accs) * 100.0),
         "Grouped Std (pp)": float(np.std(seed_accs, ddof=1) * 100.0),
-        "Corrupt 44 (%)": float(np.mean(regime_scores["structural_corruption"]) * 100.0),
-        "Clean Low 35 (%)": float(np.mean(regime_scores["clean_low_sim"]) * 100.0),
-        "Clean Hard 16 (%)": float(np.mean(regime_scores["clean_high_sim"]) * 100.0),
+        f"Corrupt {n_corr} (%)": float(np.mean(regime_scores["structural_corruption"]) * 100.0),
+        f"Clean Low {n_low} (%)": float(np.mean(regime_scores["clean_low_sim"]) * 100.0),
+        f"Clean Hard {n_hard} (%)": float(np.mean(regime_scores["clean_high_sim"]) * 100.0),
         "Stress 60-94 (%)": stress_acc * 100.0,
-        "Stress Hard 16 (%)": stress_hard_acc * 100.0,
+        f"Stress Hard {n_stress_hard} (%)": stress_hard_acc * 100.0,
     }
     return summary, oof_skf, mean_oof_grouped

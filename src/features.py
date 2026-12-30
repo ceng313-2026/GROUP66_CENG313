@@ -4,9 +4,15 @@ import re
 import zlib
 import numpy as np
 import pandas as pd
-from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS, TfidfVectorizer
+from sklearn.feature_extraction.text import TfidfVectorizer
 
-from src.utils import count_sentences, non_ascii_ratio, unique_word_ratio, word_similarity
+from src.utils import (
+    count_sentences,
+    english_stopword_ratio,
+    non_ascii_ratio,
+    unique_word_ratio,
+    word_similarity,
+)
 
 
 def extract_text_features(text):
@@ -16,9 +22,11 @@ def extract_text_features(text):
     - Uses non-monotonic length indicators (is_too_short, is_too_long, and
       deviation from typical ~1,400-char astronomy summary length) instead of
       monotonic length weights that mistakenly reward 1-word junk fragments.
-    - Guards zlib compression ratio and rate ratios on ultra-short texts so
-      compression headers and small denominators cannot create outlier spikes.
-    - Tracks low English stopword ratio (< 25%) to detect foreign/gibberish text.
+    - Guards zlib compression ratio (compressed UTF-8 bytes divided by character
+      count, a lightweight heuristic) and rate ratios on ultra-short texts to
+      reduce extreme outlier spikes.
+    - Tracks low English stopword ratio (< 25%) as a heuristic indicator of
+      reduced English function-word presence (e.g., foreign or gibberish text).
     """
     n_chars = len(text)
     stripped = text.strip()
@@ -31,11 +39,7 @@ def extract_text_features(text):
     denom_words = max(n_words, 1)
     denom_sents = max(n_sents, 1)
 
-    alpha_words = re.findall(r"[a-z]+", text.lower())
-    en_stop_ratio = (
-        sum(w in ENGLISH_STOP_WORDS for w in alpha_words) / len(alpha_words)
-        if alpha_words else 0.0
-    )
+    en_stop_ratio = english_stopword_ratio(text)
 
     md_markers = (
         text.count("**")
